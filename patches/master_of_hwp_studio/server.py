@@ -132,6 +132,15 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         self._send_json(payload)
 
+    def do_OPTIONS(self) -> None:  # noqa: N802 — CORS preflight
+        """Allow rhwp iframe (different origin, port 7700) to call our API."""
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.end_headers()
+
     # ---------- helpers -----------------------------------------------------
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -186,6 +195,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -333,8 +343,42 @@ def _handle_save(body: dict[str, Any]) -> dict[str, Any]:
 
     target = Path(output_path).expanduser().resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.suffix.lower() == ".hwp":
+        data = _postprocess_hwp(data)
     target.write_bytes(data)
     return {"ok": True, "data": {"saved_path": str(target), "size": len(data)}}
+
+
+def _postprocess_hwp(data: bytes) -> bytes:
+    """Apply safe-default table anchor flags so Hanword renders tables consistently."""
+    try:
+        from master_of_hwp_studio.hwp5_postprocess import fix_table_flags
+    except ImportError:
+        return data
+    return fix_table_flags(data)
+
+
+def _handle_postprocess_hwp(body: dict[str, Any]) -> dict[str, Any]:
+    """Apply the HWP flag postprocess to base64-encoded bytes and return modified bytes.
+
+    Used by the rhwp editor's File→Save hook (cross-origin call from port 7700)
+    so that its native download/showSaveFilePicker flow receives pre-fixed bytes.
+    """
+    b64 = body.get("base64")
+    if not isinstance(b64, str) or not b64:
+        return {"ok": False, "message": "base64 required"}
+    try:
+        data = base64.b64decode(b64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        return {"ok": False, "message": f"Invalid base64: {exc}"}
+    fixed = _postprocess_hwp(data)
+    return {
+        "ok": True,
+        "data": {
+            "base64": base64.b64encode(fixed).decode("ascii"),
+            "size": len(fixed),
+        },
+    }
 
 
 def _handle_file_bytes(body: dict[str, Any]) -> dict[str, Any]:
@@ -929,6 +973,7 @@ _POST_ROUTES: dict[str, Any] = {
     "/api/open": _handle_open,
     "/api/structure": _handle_structure,
     "/api/save": _handle_save,
+    "/api/postprocess-hwp": _handle_postprocess_hwp,
     "/api/file-bytes": _handle_file_bytes,
     "/api/ai/preview": _handle_ai_preview,
     "/api/ai/preview-selection": _handle_ai_preview_selection,
