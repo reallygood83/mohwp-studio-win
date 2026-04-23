@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Claude Code local state
+.claude/
+
+# Accidental test artifacts (sample paths replicated as dirs)
+/Users/
